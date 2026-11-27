@@ -67,6 +67,8 @@ class CaptureTrackInfo(BaseModel):
     startedAtMs: Optional[int] = None
     durationMs: Optional[int] = None
     imageUrl: Optional[str] = None
+    track_id: Optional[str] = None
+    trackId: Optional[str] = None
 
 
 class CaptureCurrentRequest(BaseModel):
@@ -182,7 +184,58 @@ def _capture_track_from_request(request: CaptureCurrentRequest) -> Dict[str, Any
         "duration_ms": int(duration_ms or 0),
         "timestamp_utc": timestamp_utc,
         "image_url": raw.get("image_url") or raw.get("imageUrl"),
+        "track_id": raw.get("track_id") or raw.get("trackId"),
     }
+
+
+def _select_xtra_capture_track(tracks, requested, position_ms, duration_for_track):
+    """Resolve the displayed XTRA song, never the HLS segment-request cursor."""
+    def norm(value):
+        return " ".join(str(value or "").casefold().split())
+
+    title = norm(requested.get("title"))
+    artist = norm(requested.get("artist"))
+    track_id = str(requested.get("track_id") or "").strip()
+    title = "" if title == "unknown" else title
+    artist = "" if artist == "unknown" else artist
+
+    # The supplied position is relative to the stitched queue. It can
+    # disambiguate repeats, but must not override the displayed song identity.
+    position_track = None
+    if position_ms is not None and position_ms >= 0:
+        offset = 0
+        for track in tracks:
+            duration = duration_for_track(track)
+            if offset <= position_ms < offset + duration:
+                position_track = track
+                break
+            offset += duration
+
+    def matches(track):
+        metadata = track.get("metadata") or {}
+        if not track.get("playlist_text") or not metadata.get("title"):
+            return False
+        if track_id and str(metadata.get("trackId") or metadata.get("track_id") or "") != track_id:
+            return False
+        if title and norm(metadata.get("title")) != title:
+            return False
+        if artist and norm(metadata.get("artist")) != artist:
+            return False
+        return True
+
+    if not (title or track_id):
+        # Without a displayed title/id, a real queue-relative position is
+        # required. A guessed "first unserved" item is not safe to save.
+        return position_track if position_track is not None and matches(position_track) else None
+
+    candidates = [track for track in tracks if matches(track)]
+    if len(candidates) == 1:
+        return candidates[0]
+    if position_track is not None and any(track is position_track for track in candidates):
+        return position_track
+    # Multiple matching occurrences with no reliable position, or no match:
+    # fail safely rather than download an unrelated track.
+    return None
 
 
 async def _resolve_capture_track(session_token: str, request: CaptureCurrentRequest) -> Dict[str, Any]:
@@ -358,35 +411,28 @@ async def _resolve_capture_track(session_token: str, request: CaptureCurrentRequ
         try:
             from routers import streams as streams_router
 
-            cached = getattr(streams_router, "_xtra_sessions", {}).get(request.channel_id)
-            xtra_track = None
+            cached = getattr(streams_router, "_xtra_sessions", {}).get(request.channel_id) or {}
+            tracks = list(cached.get("tracks") or [])
+            if not tracks:
+                manual = getattr(streams_router, "_xtra_manual_start", {}).get(request.channel_id) or {}
+                tracks = list(manual.get("tracks") or [])
+                if not tracks and manual.get("track"):
+                    tracks = [manual["track"]]
 
-            if cached:
-                served = cached.get("served") or set()
-                tracks = cached.get("tracks") or []
-
-                # Pick the first queued XTRA item that has not been fully served.
-                # This maps to the item the listener is currently hearing, while
-                # still downloading its full playlist from the beginning.
-                for candidate in tracks:
-                    names = set(candidate.get("segment_names") or [])
-                    if not names or not names.issubset(served):
-                        xtra_track = candidate
-                        break
-
-                if not xtra_track and tracks:
-                    xtra_track = tracks[-1]
-
-            # If M3You calls + before ArchiveXM has an active proxy queue in this
-            # process, try to fetch the current XTRA FULL item directly.
+            print(
+                "Capture current: requested XTRA item "
+                f"{requested.get('artist')} - {requested.get('title')} "
+                f"position_ms={request.position_ms} queue_tracks={len(tracks)}"
+            )
+            xtra_track = _select_xtra_capture_track(
+                tracks, requested, request.position_ms,
+                streams_router._xtra_duration_ms_for_track,
+            )
             if not xtra_track:
-                fetcher = getattr(streams_router, "_fetch_xtra_256k_track", None)
-                if fetcher:
-                    xtra_track = await fetcher(
-                        channel_id=request.channel_id,
-                        bearer=session_token,
-                        use_peek=True,
-                    )
+                raise HTTPException(
+                    status_code=409,
+                    detail="Could not match the requested XTRA song to the playback queue. No song was added. Try again while the song is playing.",
+                )
 
             if xtra_track:
                 metadata = xtra_track.get("metadata") or {}
@@ -426,9 +472,14 @@ async def _resolve_capture_track(session_token: str, request: CaptureCurrentRequ
                 )
                 return payload
 
-            print("Capture current: no active XTRA queue item found; using M3You metadata fallback")
+        except HTTPException:
+            raise
         except Exception as e:
             print(f"Capture current: XTRA active item lookup failed: {e}")
+            raise HTTPException(
+                status_code=409,
+                detail="Could not safely resolve the requested XTRA song. No song was added.",
+            ) from e
 
     return requested
 

@@ -16,6 +16,7 @@ import subprocess
 from services.sxm_api import SiriusXMAPI
 from services.hls_service import HLSService
 from services.download_service import DownloadService
+from services.stream_tracking import track_job
 
 
 class LiveRecorder:
@@ -166,6 +167,7 @@ class LiveRecorder:
                 'error': str(e)
             }
     
+    @track_job('recording')
     async def _recording_loop(
         self,
         channel_id: str,

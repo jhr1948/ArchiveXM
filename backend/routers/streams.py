@@ -11,6 +11,7 @@ from datetime import datetime, timezone, timedelta
 from database import get_db, Channel, Session as AuthSession, Config, get_preferred_auth_session
 from services.sxm_api import SiriusXMAPI
 from services.hls_service import HLSService
+from services import stream_tracking
 
 router = APIRouter()
 
@@ -1691,7 +1692,12 @@ async def proxy_stream(channel_id: str, db: DBSession = Depends(get_db)):
                 else:
                     rewritten_lines.append(line)
 
-            rewritten_content = '\n'.join(rewritten_lines)
+            tracking_id = stream_tracking.register_stream(
+                stream_tracking.credential_for_token(api.bearer_token),
+                'xtra' if channel_type == 'channel-xtra' else 'live',
+                channel_id, playback=True,
+            )
+            rewritten_content = stream_tracking.tag_playlist('\n'.join(rewritten_lines), tracking_id)
             
             return Response(
                 content=rewritten_content,
@@ -1709,7 +1715,7 @@ async def proxy_stream(channel_id: str, db: DBSession = Depends(get_db)):
 
 
 @router.get("/{channel_id}/hls-proxy/{path:path}")
-async def hls_proxy(channel_id: str, path: str, db: DBSession = Depends(get_db)):
+async def hls_proxy(channel_id: str, path: str, db: DBSession = Depends(get_db), axm_stream: str | None = None):
     """
     Proxy any HLS resource (variant playlists, segments, keys).
 
@@ -1772,7 +1778,7 @@ async def hls_proxy(channel_id: str, path: str, db: DBSession = Depends(get_db))
                     if cached:
                         print(f"⚠️ XTRA hls-proxy stale media playlist path channel={channel_id} path={path}; serving active EVENT playlist")
                         return Response(
-                            content=_build_xtra_event_playlist(channel_id, cached).encode('utf-8'),
+                            content=stream_tracking.tag_playlist(_build_xtra_event_playlist(channel_id, cached).encode('utf-8'), axm_stream),
                             media_type='application/vnd.apple.mpegurl',
                             headers={
                                 "Access-Control-Allow-Origin": "*",
@@ -1783,6 +1789,8 @@ async def hls_proxy(channel_id: str, path: str, db: DBSession = Depends(get_db))
 
             content = response.content
             content_type = response.headers.get('content-type', 'application/octet-stream')
+            if stream_tracking.is_audio_resource(path, content_type):
+                stream_tracking.heartbeat_stream(axm_stream, channel_id)
 
             # Track XTRA segment consumption so playlist refreshes know when to append.
             if channel_type == "channel-xtra" and _is_audio_segment_path(path):
@@ -1804,7 +1812,7 @@ async def hls_proxy(channel_id: str, path: str, db: DBSession = Depends(get_db))
                 )
 
                 if cached:
-                    content = _build_xtra_event_playlist(channel_id, cached).encode('utf-8')
+                    content = stream_tracking.tag_playlist(_build_xtra_event_playlist(channel_id, cached).encode('utf-8'), axm_stream)
                     content_type = 'application/vnd.apple.mpegurl'
 
                     return Response(
@@ -1859,7 +1867,7 @@ async def hls_proxy(channel_id: str, path: str, db: DBSession = Depends(get_db))
                     else:
                         rewritten_lines.append(line)
 
-                content = '\n'.join(rewritten_lines).encode('utf-8')
+                content = stream_tracking.tag_playlist('\n'.join(rewritten_lines).encode('utf-8'), axm_stream)
                 content_type = 'application/vnd.apple.mpegurl'
 
             return Response(
@@ -1878,7 +1886,7 @@ async def hls_proxy(channel_id: str, path: str, db: DBSession = Depends(get_db))
 
 
 @router.get("/{channel_id}/hls-xtra-resource/{encoded_url:path}")
-async def hls_xtra_resource_proxy(channel_id: str, encoded_url: str, db: DBSession = Depends(get_db)):
+async def hls_xtra_resource_proxy(channel_id: str, encoded_url: str, db: DBSession = Depends(get_db), axm_stream: str | None = None):
     """
     Proxy an absolute SiriusXM XTRA media segment URL.
 
@@ -1918,6 +1926,8 @@ async def hls_xtra_resource_proxy(channel_id: str, encoded_url: str, db: DBSessi
 
             content = response.content
             content_type = response.headers.get('content-type', 'application/octet-stream')
+            if stream_tracking.is_audio_resource(absolute_url, content_type):
+                stream_tracking.heartbeat_stream(axm_stream, channel_id)
 
             # XTRA child playlists are requested through this absolute-resource
             # proxy so they do not depend on the mutable hls-proxy base_url. If
@@ -1937,7 +1947,7 @@ async def hls_xtra_resource_proxy(channel_id: str, encoded_url: str, db: DBSessi
                     )
                     if cached:
                         return Response(
-                            content=_build_xtra_event_playlist(channel_id, cached).encode('utf-8'),
+                            content=stream_tracking.tag_playlist(_build_xtra_event_playlist(channel_id, cached).encode('utf-8'), axm_stream),
                             media_type='application/vnd.apple.mpegurl',
                             headers={
                                 "Access-Control-Allow-Origin": "*",
@@ -1959,7 +1969,7 @@ async def hls_xtra_resource_proxy(channel_id: str, encoded_url: str, db: DBSessi
                     else:
                         rewritten_lines.append(line)
 
-                content = '\n'.join(rewritten_lines).encode('utf-8')
+                content = stream_tracking.tag_playlist('\n'.join(rewritten_lines).encode('utf-8'), axm_stream)
                 content_type = 'application/vnd.apple.mpegurl'
 
             return Response(

@@ -9,6 +9,7 @@ import json
 
 from database import Credentials, Session as AuthSession, ActiveStream, get_db_session
 from services.auth_service import AuthService
+from services import stream_tracking
 
 
 class CredentialManager:
@@ -36,10 +37,7 @@ class CredentialManager:
         Get the best available credential for a new stream.
         Returns credential info with valid bearer token, or None if all credentials are maxed out.
         """
-        # Clean up stale streams first (older than 5 minutes without heartbeat)
-        stale_threshold = datetime.utcnow() - timedelta(minutes=5)
-        db.query(ActiveStream).filter(ActiveStream.last_heartbeat < stale_threshold).delete()
-        db.commit()
+        counts = stream_tracking.active_counts()
         
         # Get all active credentials ordered by priority
         credentials = db.query(Credentials).filter(
@@ -51,9 +49,7 @@ class CredentialManager:
         
         # Find credential with available capacity
         for cred in credentials:
-            active_count = db.query(func.count(ActiveStream.id)).filter(
-                ActiveStream.credential_id == cred.id
-            ).scalar() or 0
+            active_count = counts.get(cred.id, 0)
             
             if active_count < cred.max_streams:
                 # This credential has capacity - get or create session
@@ -129,44 +125,28 @@ class CredentialManager:
             print(f"Error authenticating credential {credential.name}: {e}")
             return None
     
-    def register_stream(self, db: DBSession, credential_id: int, stream_type: str, channel_id: str) -> int:
-        """Register a new active stream. Returns stream ID."""
-        stream = ActiveStream(
-            credential_id=credential_id,
-            stream_type=stream_type,
-            channel_id=channel_id
-        )
-        db.add(stream)
-        db.commit()
-        db.refresh(stream)
-        return stream.id
-    
-    def unregister_stream(self, db: DBSession, stream_id: int):
-        """Unregister a stream when it ends."""
-        db.query(ActiveStream).filter(ActiveStream.id == stream_id).delete()
-        db.commit()
-    
-    def heartbeat_stream(self, db: DBSession, stream_id: int):
-        """Update heartbeat for an active stream."""
-        db.query(ActiveStream).filter(ActiveStream.id == stream_id).update({
-            "last_heartbeat": datetime.utcnow()
-        })
-        db.commit()
-    
+    def register_stream(self, db: DBSession, credential_id: int, stream_type: str, channel_id: str) -> str:
+        return stream_tracking.register_stream(credential_id, stream_type, channel_id)
+
+    def unregister_stream(self, db: DBSession, stream_id: str):
+        stream_tracking.unregister_stream(stream_id)
+
+    def heartbeat_stream(self, db: DBSession, stream_id: str, channel_id: str):
+        stream_tracking.heartbeat_stream(stream_id, channel_id)
+
     def get_stream_stats(self, db: DBSession) -> Dict[str, Any]:
         """Get statistics about credential usage."""
         credentials = db.query(Credentials).filter(Credentials.is_active == True).all()
+        counts = stream_tracking.active_counts()
         
         stats = {
             'credentials': [],
-            'total_active_streams': 0,
+            'total_active_streams': sum(counts.values()),
             'total_capacity': 0
         }
         
         for cred in credentials:
-            active_count = db.query(func.count(ActiveStream.id)).filter(
-                ActiveStream.credential_id == cred.id
-            ).scalar() or 0
+            active_count = counts.get(cred.id, 0)
             
             # Get session status
             session = (
@@ -231,13 +211,12 @@ class CredentialManager:
                 'status_message': status_message,
                 'session_expires_at': session_expires_at,
                 'session_expires_in': session_expires_in,
-                'available_capacity': cred.max_streams - active_count
+                'available_capacity': max(0, cred.max_streams - active_count)
             })
             
-            stats['total_active_streams'] += active_count
             stats['total_capacity'] += cred.max_streams
         
-        stats['available_capacity'] = stats['total_capacity'] - stats['total_active_streams']
+        stats['available_capacity'] = max(0, stats['total_capacity'] - stats['total_active_streams'])
         
         return stats
 

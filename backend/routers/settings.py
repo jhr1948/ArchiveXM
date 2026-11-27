@@ -12,6 +12,7 @@ from services.auth_service import AuthService
 from services.sxm_api import SiriusXMAPI
 from services.credential_manager import get_credential_manager
 from services.token_manager import get_token_manager
+from services import stream_tracking
 
 router = APIRouter()
 
@@ -298,6 +299,8 @@ async def delete_credential(credential_id: int, db: DBSession = Depends(get_db))
     db.delete(credential)
     db.commit()
 
+    deleted_streams += stream_tracking.remove_credential_streams(credential_id)
+
     # A deleted account's bearer may still be cached by the global token manager.
     get_token_manager().invalidate()
 
@@ -367,18 +370,13 @@ async def get_stream_stats(db: DBSession = Depends(get_db)):
 @router.get("/active-streams")
 async def list_active_streams(db: DBSession = Depends(get_db)):
     """List all active streams."""
-    streams = db.query(ActiveStream).all()
-    
+    streams = stream_tracking.active_streams()
+    names = {cred.id: cred.name for cred in db.query(Credentials).all()}
     result = []
     for stream in streams:
-        cred = db.query(Credentials).filter(Credentials.id == stream.credential_id).first()
         result.append({
-            "id": stream.id,
-            "credential_name": cred.name if cred else "Unknown",
-            "stream_type": stream.stream_type,
-            "channel_id": stream.channel_id,
-            "started_at": stream.started_at.isoformat() if stream.started_at else None,
-            "last_heartbeat": stream.last_heartbeat.isoformat() if stream.last_heartbeat else None
+            **stream,
+            "credential_name": names.get(stream["credential_id"]) or "Unknown",
         })
     
     return {"active_streams": result}

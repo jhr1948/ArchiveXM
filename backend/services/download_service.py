@@ -16,6 +16,7 @@ from cryptography.hazmat.backends import default_backend
 
 from services.hls_service import HLSService
 from services.sxm_api import SiriusXMAPI
+from services.stream_tracking import track_job
 
 
 class DownloadService:
@@ -141,6 +142,7 @@ class DownloadService:
 
         return extended
 
+    @track_job('download')
     async def download_track(
         self,
         download_id: int,
@@ -605,6 +607,7 @@ class DownloadService:
 
         return "\n".join(out) + "\n"
 
+    @track_job('download')
     async def download_xtra_track(
         self,
         download_id: int,
@@ -713,6 +716,7 @@ class DownloadService:
         finally:
             db.close()
 
+    @track_job('download')
     async def download_bulk(
         self,
         download_ids: List[int],

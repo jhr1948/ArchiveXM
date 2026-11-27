@@ -35,6 +35,31 @@ function SettingsPage() {
     loadCredentials()
   }, [])
 
+  // Only refresh stream statistics; never overwrite unsaved settings edits.
+  useEffect(() => {
+    let cancelled = false
+    let pending = false
+    const poll = async () => {
+      if (pending) return
+      pending = true
+      try {
+        const res = await api.get('/api/settings/stream-stats')
+        if (cancelled) return
+        setStats(res.data)
+        const counts = new Map((res.data.credentials || []).map(c => [c.id, c.active_streams]))
+        setCredentials(prev => prev.map(c => ({
+          ...c, active_streams: counts.get(c.id) ?? 0
+        })))
+      } catch (error) {
+        console.error('Error refreshing stream stats:', error)
+      } finally {
+        pending = false
+      }
+    }
+    const timer = setInterval(poll, 5000)
+    return () => { cancelled = true; clearInterval(timer) }
+  }, [])
+
   const getCurrentChannelId = () => currentChannel?.channel_id || currentChannel?.id || currentChannel?.uuid
 
   useEffect(() => {
@@ -288,6 +313,10 @@ function SettingsPage() {
               <div className="text-gray-400 text-sm">Available</div>
             </div>
           </div>
+          <p className="mt-3 text-xs text-gray-500">
+            ArchiveXM-tracked playback and jobs only. Capacity is configured locally;
+            stopped or paused players expire after about 60 seconds of no audio requests.
+          </p>
         </div>
       )}
 

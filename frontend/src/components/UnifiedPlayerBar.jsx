@@ -18,6 +18,7 @@ function UnifiedPlayerBar() {
   const [trackToAdd, setTrackToAdd] = useState(null)
   const [newPlaylistName, setNewPlaylistName] = useState('')
   const [captureLiveOpen, setCaptureLiveOpen] = useState(false)
+  const [captureXtraSnapshot, setCaptureXtraSnapshot] = useState(null)
   const [captureLoading, setCaptureLoading] = useState(false)
   const [captureNewPlaylistName, setCaptureNewPlaylistName] = useState('')
   const [xtraProgressTick, setXtraProgressTick] = useState(0)
@@ -121,23 +122,35 @@ function UnifiedPlayerBar() {
         duration_ms: track.duration_ms ?? track.durationMs,
         timestamp_utc: track.timestamp_utc,
         started_at_ms: track.started_at_ms ?? track.startedAtMs,
-        image_url: track.image_url || track.imageUrl
+        image_url: track.image_url || track.imageUrl,
+        track_id: track.track_id ?? track.trackId
+      }
+      const positionMs = track.position_ms ?? track.positionMs
+      if (Number.isFinite(positionMs) && positionMs >= 0) {
+        payload.position_ms = Math.floor(positionMs)
       }
     }
 
     return payload
   }
 
+  const openLiveCapture = () => {
+    const payload = buildLiveCapturePayload()
+    setCaptureXtraSnapshot(payload.track ? payload : null)
+    setCaptureLiveOpen(true)
+  }
+
   const captureLiveToPlaylist = async (playlistId) => {
-    const channelId = currentLiveChannelId()
-    if (!channelId) return
+    const payload = captureXtraSnapshot || buildLiveCapturePayload()
+    if (!payload.channel_id) return
 
     try {
       setCaptureLoading(true)
-      const res = await libraryApi.captureCurrentToPlaylist(playlistId, buildLiveCapturePayload())
+      const res = await libraryApi.captureCurrentToPlaylist(playlistId, payload)
       const data = res?.data || {}
       const captured = data.track
       setCaptureLiveOpen(false)
+      setCaptureXtraSnapshot(null)
       setCaptureNewPlaylistName('')
       await loadPlaylists()
       if (data.message) {
@@ -155,16 +168,18 @@ function UnifiedPlayerBar() {
 
   const captureLiveToNewPlaylist = async () => {
     const name = captureNewPlaylistName.trim()
-    if (!name) return
+    const payload = captureXtraSnapshot || buildLiveCapturePayload()
+    if (!name || !payload.channel_id) return
     try {
       setCaptureLoading(true)
       const created = await libraryApi.createPlaylist(name)
       let captureData = null
       if (created?.data?.id) {
-        const res = await libraryApi.captureCurrentToPlaylist(created.data.id, buildLiveCapturePayload())
+        const res = await libraryApi.captureCurrentToPlaylist(created.data.id, payload)
         captureData = res?.data || null
       }
       setCaptureLiveOpen(false)
+      setCaptureXtraSnapshot(null)
       setCaptureNewPlaylistName('')
       await loadPlaylists()
       window.alert(captureData?.message || `Queued current track for playlist capture: ${name}`)
@@ -526,7 +541,7 @@ function UnifiedPlayerBar() {
             {/* Right: Volume & Close */}
             <div className="flex items-center gap-4 flex-1 justify-end">
               <button
-                onClick={() => setCaptureLiveOpen(true)}
+                onClick={openLiveCapture}
                 className="text-gray-400 hover:text-white transition-colors"
                 title="Add current Live/XTRA song to playlist"
               >
@@ -580,7 +595,7 @@ function UnifiedPlayerBar() {
           <div className="bg-gray-900 rounded-xl p-6 w-96 max-w-[calc(100vw-2rem)] border border-gray-800">
             <h3 className="text-xl font-bold text-white mb-2">Add current song to playlist</h3>
             <p className="text-gray-400 text-sm mb-4 truncate">
-              {livePlayer.currentTrack?.artist ? `${livePlayer.currentTrack.artist} - ` : ''}{livePlayer.currentTrack?.title || livePlayer.currentChannel?.name || 'Current track'}
+              {(captureXtraSnapshot?.track || livePlayer.currentTrack)?.artist ? `${(captureXtraSnapshot?.track || livePlayer.currentTrack).artist} - ` : ''}{(captureXtraSnapshot?.track || livePlayer.currentTrack)?.title || livePlayer.currentChannel?.name || 'Current track'}
             </p>
 
             <div className="space-y-2 max-h-48 overflow-y-auto mb-4">
@@ -622,7 +637,7 @@ function UnifiedPlayerBar() {
 
             <div className="flex justify-end mt-4">
               <button
-                onClick={() => { if (!captureLoading) { setCaptureLiveOpen(false); setCaptureNewPlaylistName('') } }}
+                onClick={() => { if (!captureLoading) { setCaptureLiveOpen(false); setCaptureXtraSnapshot(null); setCaptureNewPlaylistName('') } }}
                 className="px-4 py-2 text-gray-400 hover:text-white"
               >
                 Cancel

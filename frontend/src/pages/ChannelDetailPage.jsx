@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useParams, Link, useLocation } from 'react-router-dom'
 import { 
   ArrowLeft, Download, Clock, Music, 
   CheckCircle, Loader2, RefreshCw, Radio, Play, Pause, ListPlus, X
@@ -10,6 +10,8 @@ import { usePlayer } from '../context/PlayerContext'
 
 function ChannelDetailPage() {
   const { channelId } = useParams()
+  const location = useLocation()
+  const backToChannels = { pathname: '/', search: location.search }
   const [channel, setChannel] = useState(null)
   const [schedule, setSchedule] = useState(null)
   const [loading, setLoading] = useState(true)
@@ -403,7 +405,7 @@ function ChannelDetailPage() {
     return (
       <div className="text-center py-20">
         <p className="text-gray-400">Channel not found</p>
-        <Link to="/" className="btn-primary mt-4 inline-block">
+        <Link to={backToChannels} className="btn-primary mt-4 inline-block">
           Back to Channels
         </Link>
       </div>
@@ -419,7 +421,7 @@ function ChannelDetailPage() {
     <div>
       {/* Back Button */}
       <Link
-        to="/"
+        to={backToChannels}
         className="inline-flex items-center gap-2 text-gray-400 hover:text-white mb-6 transition-colors"
       >
         <ArrowLeft size={20} />

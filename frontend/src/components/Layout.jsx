@@ -7,6 +7,10 @@ import { useRecording } from '../context/RecordingContext'
 function Layout() {
   const location = useLocation()
   const navigate = useNavigate()
+  const channelsDestination = {
+    pathname: '/',
+    search: location.pathname === '/' || location.pathname.startsWith('/channel/') ? location.search : ''
+  }
   const [refreshing, setRefreshing] = useState(false)
   const { currentTrack } = useJukebox()
   const { isRecording, recordingData, stopRecording } = useRecording()
@@ -113,7 +117,7 @@ function Layout() {
               )}
               
               <Link
-                to="/"
+                to={channelsDestination}
                 className={`flex items-center gap-1 sm:gap-2 px-2 sm:px-4 py-2 rounded-lg transition-colors ${
                   location.pathname === '/' 
                     ? 'bg-sxm-accent text-white' 

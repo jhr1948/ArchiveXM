@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams, useLocation } from 'react-router-dom'
 import { Search, RefreshCw, Radio, Filter } from 'lucide-react'
 import { channelsApi } from '../services/api'
 
@@ -8,8 +8,20 @@ function ChannelsPage() {
   const [categories, setCategories] = useState([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
-  const [search, setSearch] = useState('')
-  const [selectedCategory, setSelectedCategory] = useState('')
+  // Keep filters in the URL so browser Back, Forward and reload restore them.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const location = useLocation()
+  const search = searchParams.get('q') || ''
+  const selectedCategory = searchParams.get('category') || ''
+
+  const updateFilter = (key, value) => {
+    setSearchParams(previous => {
+      const next = new URLSearchParams(previous)
+      if (value) next.set(key, value)
+      else next.delete(key)
+      return next
+    }, { replace: true })
+  }
   const [refreshMessage, setRefreshMessage] = useState('')
   const [refreshError, setRefreshError] = useState('')
 
@@ -135,7 +147,7 @@ function ChannelsPage() {
             className="input pl-10"
             placeholder="Search channels..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => updateFilter('q', e.target.value)}
           />
         </div>
 
@@ -145,7 +157,7 @@ function ChannelsPage() {
           <select
             className="input pl-10 pr-8 appearance-none cursor-pointer min-w-[200px]"
             value={selectedCategory}
-            onChange={(e) => setSelectedCategory(e.target.value)}
+            onChange={(e) => updateFilter('category', e.target.value)}
           >
             <option value="">All Categories</option>
             {categories.map(cat => (
@@ -178,7 +190,7 @@ function ChannelsPage() {
           {filteredChannels.map(channel => (
             <Link
               key={channel.channel_id}
-              to={`/channel/${channel.channel_id}`}
+              to={{ pathname: `/channel/${channel.channel_id}`, search: location.search }}
               className="card hover:border-sxm-accent transition-colors group"
             >
               {/* Channel Image */}

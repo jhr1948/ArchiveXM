@@ -32,6 +32,35 @@ class StreamTrackingTests(unittest.TestCase):
             t.heartbeat_stream(a, "one")
             self.assertEqual(t.active_counts()[1], 1)
 
+    def test_client_details_and_elapsed(self):
+        from types import SimpleNamespace
+        request = SimpleNamespace(
+            headers={"user-agent": "M3You/3.0", "x-real-ip": "192.168.1.42"},
+            client=SimpleNamespace(host="172.18.0.2"),
+        )
+        info = t.playback_client_info(request)
+        self.assertEqual(info["source"], "M3You")
+        self.assertEqual(info["reported_ip"], "192.168.1.42")
+        self.assertEqual(info["client_ip"], "172.18.0.2")
+        self.assertEqual(t.playback_client_info(request, "web")["source"], "ArchiveXM Web Player")
+        request.headers["user-agent"] = "BossMediaPlayer/1.0"
+        self.assertEqual(t.playback_client_info(request)["source"], "Boss Media Player")
+        request.headers["user-agent"] = "ExoPlayer/2.19"
+        self.assertEqual(t.playback_client_info(request)["source"], "External player (ExoPlayer)")
+        request.headers["x-real-ip"] = "not-an-ip"
+        self.assertIsNone(t.playback_client_info(request)["reported_ip"])
+
+        with patch.object(t, "monotonic", return_value=100) as clock:
+            token = t.register_stream(1, "live", "one", playback=True, client_info=info)
+            t.heartbeat_stream(token, "one")
+            clock.return_value = 117
+            row = t.active_streams()[0]
+            self.assertEqual(row["elapsed_seconds"], 17)
+            self.assertEqual(row["source"], "M3You")
+            self.assertNotIn("started_monotonic", row)
+        job = t.register_stream(1, "recording", "two")
+        self.assertEqual(next(r for r in t.active_streams() if r["id"] == job)["source"], "ArchiveXM Recorder")
+
     def test_tag_playlist(self):
         source = (
             '#EXTM3U\n#EXT-X-KEY:URI="/api/streams/c/hls-key/k"\n'

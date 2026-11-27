@@ -12,6 +12,7 @@ from threading import RLock
 from time import monotonic
 from uuid import uuid4
 import re
+from ipaddress import ip_address
 
 PLAYBACK_IDLE_SECONDS = 60
 # Keep dormant tokens so a paused player can resume with its original playlist.
@@ -35,7 +36,48 @@ def _prune(now):
         _streams.pop(key, None)
 
 
-def register_stream(credential_id, stream_type, channel_id, *, playback=False):
+def playback_client_info(request=None, client_hint=None):
+    """Identify clients best-effort; forwarded addresses are only display hints."""
+    agent = str(request.headers.get("user-agent", "") if request else "")[:512]
+    key = re.sub(r"[^a-z0-9]", "", agent.lower())
+    hint = str(client_hint or "").strip().lower()
+    if hint == "web":
+        source = "ArchiveXM Web Player"
+    elif "m3you" in key:
+        source = "M3You"
+    elif "bossmediaplayer" in key:
+        source = "Boss Media Player"
+    elif "vlc" in key:
+        source = "VLC"
+    elif "tivimate" in key:
+        source = "TiviMate"
+    elif "kodi" in key:
+        source = "Kodi"
+    elif "exoplayer" in key or "androidxmedia3" in key:
+        source = "External player (ExoPlayer)"
+    elif any(browser in key for browser in ("mozilla", "chrome", "safari", "firefox")):
+        source = "External browser"
+    else:
+        source = "External player"
+
+    peer = request.client.host if request and request.client else None
+    # nginx sets X-Real-IP. A direct client could also supply it, so expose
+    # it separately as reported, never as an authenticated client identity.
+    reported = request.headers.get("x-real-ip", "") if request else ""
+    try:
+        reported = str(ip_address(reported.strip())) if reported else None
+    except ValueError:
+        reported = None
+
+    return {
+        "source": source,
+        "client_ip": peer,
+        "reported_ip": reported if reported != peer else None,
+        "user_agent": agent or None,
+    }
+
+
+def register_stream(credential_id, stream_type, channel_id, *, playback=False, client_info=None):
     token = uuid4().hex
     now = monotonic()
     with _lock:
@@ -44,7 +86,15 @@ def register_stream(credential_id, stream_type, channel_id, *, playback=False):
             "id": token, "credential_id": credential_id,
             "stream_type": stream_type, "channel_id": str(channel_id),
             "started_at": _now_iso(), "last_heartbeat": _now_iso(),
-            "last_seen": now, "playback": playback, "active": not playback,
+            "last_seen": now, "started_monotonic": now,
+            "playback": playback, "active": not playback,
+            "source": (client_info or {}).get("source") or (
+                "ArchiveXM Recorder" if stream_type == "recording" else
+                "ArchiveXM Download" if stream_type == "download" else "External player"
+            ),
+            "client_ip": (client_info or {}).get("client_ip"),
+            "reported_ip": (client_info or {}).get("reported_ip"),
+            "user_agent": (client_info or {}).get("user_agent"),
         }
     return token
 
@@ -79,7 +129,11 @@ def active_streams():
     with _lock:
         _prune(now)
         return [
-            {key: value for key, value in row.items() if key not in {"last_seen", "playback", "active"}}
+            {
+                **{key: value for key, value in row.items()
+                   if key not in {"last_seen", "started_monotonic", "playback", "active"}},
+                "elapsed_seconds": max(0, int(now - row["started_monotonic"])),
+            }
             for row in _streams.values()
             if row["active"] and (
                 not row["playback"] or now - row["last_seen"] < PLAYBACK_IDLE_SECONDS

@@ -2,16 +2,59 @@ import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { 
   ArrowLeft, Settings, User, Key, Plus, Trash2, Edit2, Check, X, 
-  RefreshCw, Shield, Activity, AlertCircle, CheckCircle, Globe2, Wifi, Save
+  RefreshCw, Shield, Activity, AlertCircle, CheckCircle, Globe2, Wifi, Save,
+  ChevronDown, ChevronUp, Monitor, Smartphone, Radio, Download, Disc3
 } from 'lucide-react'
 import { api } from '../services/api'
 import { usePlayer } from '../context/PlayerContext'
+
+const streamTypeLabels = { live: 'Live', xtra: 'XTRA', recording: 'Recording', download: 'Download' }
+
+function formatStreamElapsed(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const remainder = total % 60
+  return hours ? `${hours}h ${minutes}m ${remainder}s` : `${minutes}m ${remainder}s`
+}
+
+function StreamDetail({ stream }) {
+  const type = stream.stream_type
+  const source = stream.source || 'External player'
+  const Icon = type === 'download' ? Download : type === 'recording' ? Disc3 :
+    source === 'ArchiveXM Web Player' ? Monitor : source === 'M3You' ? Smartphone : Radio
+  return (
+    <div className="flex items-start gap-3 py-3">
+      <Icon className="w-5 h-5 text-sxm-accent shrink-0 mt-1" />
+      <div className="min-w-0 flex-1">
+        <div className="text-white text-sm font-medium break-words" title={stream.user_agent || undefined}>{source}</div>
+        <div className="text-gray-300 text-sm break-words">
+          {stream.channel_name || stream.channel_id}
+          {stream.channel_number != null && stream.channel_number > 0 ? ` · Ch. ${stream.channel_number}` : ''}
+          {' · '}{streamTypeLabels[type] || type}
+        </div>
+        <div className="text-gray-500 text-xs mt-1 break-words">
+          {stream.reported_ip ? `Reported IP: ${stream.reported_ip}` :
+            stream.client_ip ? `IP: ${stream.client_ip}` : 'Server task / IP unavailable'}
+          {' · '}{stream.credential_name || 'Unknown account'}
+        </div>
+      </div>
+      <div className="shrink-0 text-right">
+        <div className="text-sxm-success text-xs">
+          {type === 'download' ? 'Downloading' : type === 'recording' ? 'Recording' : 'Active'}
+        </div>
+        <div className="text-gray-500 text-xs mt-1 tabular-nums">{formatStreamElapsed(stream.elapsed_seconds)}</div>
+      </div>
+    </div>
+  )
+}
 
 function SettingsPage() {
   const { currentChannel } = usePlayer()
   const [credentials, setCredentials] = useState([])
   const [loading, setLoading] = useState(true)
   const [stats, setStats] = useState(null)
+  const [streamDetailsOpen, setStreamDetailsOpen] = useState(false)
   const [config, setConfig] = useState(null)
   const [configSaving, setConfigSaving] = useState(false)
   const [configMessage, setConfigMessage] = useState('')
@@ -300,10 +343,19 @@ function SettingsPage() {
             Stream Capacity
           </h2>
           <div className="grid grid-cols-3 gap-4">
-            <div className="bg-sxm-darker rounded-lg p-4 text-center">
+            <button
+              type="button"
+              aria-expanded={streamDetailsOpen}
+              aria-controls="active-stream-details"
+              onClick={() => setStreamDetailsOpen(open => !open)}
+              className={`bg-sxm-darker rounded-lg p-4 text-center border transition-colors hover:border-sxm-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sxm-accent ${streamDetailsOpen ? 'border-sxm-accent' : 'border-transparent'}`}
+            >
               <div className="text-2xl font-bold text-white">{stats.total_active_streams}</div>
-              <div className="text-gray-400 text-sm">Active Streams</div>
-            </div>
+              <div className="text-gray-400 text-sm flex items-center justify-center gap-1">
+                Active Streams
+                {streamDetailsOpen ? <ChevronUp className="w-3.5 h-3.5 shrink-0" /> : <ChevronDown className="w-3.5 h-3.5 shrink-0" />}
+              </div>
+            </button>
             <div className="bg-sxm-darker rounded-lg p-4 text-center">
               <div className="text-2xl font-bold text-white">{stats.total_capacity}</div>
               <div className="text-gray-400 text-sm">Total Capacity</div>
@@ -313,6 +365,21 @@ function SettingsPage() {
               <div className="text-gray-400 text-sm">Available</div>
             </div>
           </div>
+          {streamDetailsOpen && (
+            <div id="active-stream-details" className="mt-4">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h3 className="text-sm font-semibold text-white">Active Stream Details</h3>
+                <span className="text-xs text-gray-500 flex items-center gap-1"><RefreshCw className="w-3 h-3" /> Updates every 5s</span>
+              </div>
+              <div className="bg-sxm-darker rounded-lg px-4 divide-y divide-gray-800">
+                {(stats.active_streams || []).length ? (
+                  stats.active_streams.map(stream => <StreamDetail key={stream.id} stream={stream} />)
+                ) : (
+                  <p className="py-4 text-sm text-gray-500">No active streams.</p>
+                )}
+              </div>
+            </div>
+          )}
           <p className="mt-3 text-xs text-gray-500">
             ArchiveXM-tracked playback and jobs only. Capacity is configured locally;
             stopped or paused players expire after about 60 seconds of no audio requests.

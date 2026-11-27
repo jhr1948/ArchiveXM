@@ -79,7 +79,7 @@ export const streamsApi = {
   
   // Get proxy stream URL for HLS playback (bypasses CORS)
   getProxyStreamUrl: (channelId) => 
-    `${API_URL}/api/streams/${channelId}/proxy-stream`
+    `${API_URL}/api/streams/${channelId}/proxy-stream?axm_client=web`
 }
 
 // Downloads API

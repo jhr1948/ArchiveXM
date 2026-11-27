@@ -2,6 +2,7 @@
 Credential Manager Service - Handle multiple credentials with load balancing
 """
 from datetime import datetime, timedelta
+from collections import Counter
 from sqlalchemy.orm import Session as DBSession
 from sqlalchemy import func
 from typing import Optional, Dict, Any
@@ -137,10 +138,12 @@ class CredentialManager:
     def get_stream_stats(self, db: DBSession) -> Dict[str, Any]:
         """Get statistics about credential usage."""
         credentials = db.query(Credentials).filter(Credentials.is_active == True).all()
-        counts = stream_tracking.active_counts()
+        active_rows = stream_tracking.active_streams()
+        counts = Counter(row["credential_id"] for row in active_rows)
         
         stats = {
             'credentials': [],
+            'active_streams': active_rows,
             'total_active_streams': sum(counts.values()),
             'total_capacity': 0
         }

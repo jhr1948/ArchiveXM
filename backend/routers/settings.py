@@ -360,23 +360,41 @@ async def test_credential(credential_id: int, db: DBSession = Depends(get_db)):
         return {"success": False, "message": f"Error: {str(e)}"}
 
 
+def _describe_active_streams(db: DBSession, rows: list[dict]) -> list[dict]:
+    """Resolve friendly names without returning credentials or session tokens."""
+    if not rows:
+        return []
+    credential_ids = {row["credential_id"] for row in rows if row["credential_id"] is not None}
+    channel_ids = {row["channel_id"] for row in rows}
+    names = {
+        cred.id: cred.name
+        for cred in db.query(Credentials).filter(Credentials.id.in_(credential_ids)).all()
+    } if credential_ids else {}
+    channels = {
+        channel.channel_id: channel
+        for channel in db.query(Channel).filter(Channel.channel_id.in_(channel_ids)).all()
+    }
+    result = []
+    for stream in rows:
+        channel = channels.get(stream["channel_id"])
+        result.append({
+            **stream,
+            "credential_name": names.get(stream["credential_id"]) or "Unknown",
+            "channel_name": channel.name if channel and channel.name else stream["channel_id"],
+            "channel_number": channel.number if channel else None,
+        })
+    return sorted(result, key=lambda row: row.get("started_at") or "")
+
+
 @router.get("/stream-stats")
 async def get_stream_stats(db: DBSession = Depends(get_db)):
-    """Get current stream usage statistics."""
-    credential_manager = get_credential_manager()
-    return credential_manager.get_stream_stats(db)
+    """Get counts and details from the same activity snapshot."""
+    stats = get_credential_manager().get_stream_stats(db)
+    stats["active_streams"] = _describe_active_streams(db, stats["active_streams"])
+    return stats
 
 
 @router.get("/active-streams")
 async def list_active_streams(db: DBSession = Depends(get_db)):
     """List all active streams."""
-    streams = stream_tracking.active_streams()
-    names = {cred.id: cred.name for cred in db.query(Credentials).all()}
-    result = []
-    for stream in streams:
-        result.append({
-            **stream,
-            "credential_name": names.get(stream["credential_id"]) or "Unknown",
-        })
-    
-    return {"active_streams": result}
+    return {"active_streams": _describe_active_streams(db, stream_tracking.active_streams())}

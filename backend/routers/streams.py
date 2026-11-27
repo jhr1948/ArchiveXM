@@ -1,7 +1,7 @@
 """
 Streams Router - Live streaming and DVR buffer access
 """
-from fastapi import APIRouter, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session as DBSession
@@ -1605,7 +1605,7 @@ async def xtra_previous(channel_id: str, db: DBSession = Depends(get_db)):
     )
 
 @router.get("/{channel_id}/proxy-stream")
-async def proxy_stream(channel_id: str, db: DBSession = Depends(get_db)):
+async def proxy_stream(channel_id: str, request: Request, db: DBSession = Depends(get_db), axm_client: str | None = None):
     """
     Proxy HLS master playlist - rewrites URLs to go through our proxy
     """
@@ -1696,6 +1696,7 @@ async def proxy_stream(channel_id: str, db: DBSession = Depends(get_db)):
                 stream_tracking.credential_for_token(api.bearer_token),
                 'xtra' if channel_type == 'channel-xtra' else 'live',
                 channel_id, playback=True,
+                client_info=stream_tracking.playback_client_info(request, axm_client),
             )
             rewritten_content = stream_tracking.tag_playlist('\n'.join(rewritten_lines), tracking_id)
             

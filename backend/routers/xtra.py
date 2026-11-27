@@ -18,7 +18,7 @@ ArchiveXM REST route and the old m3u8XM route share the same skip logic.
 """
 import json
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session as DBSession
 
@@ -47,10 +47,10 @@ def _resolve_channel_id(channel_id: str, db: DBSession) -> str:
 
 
 @router.get("/listen/{channel_id}")
-async def legacy_listen(channel_id: str, db: DBSession = Depends(get_db)):
+async def legacy_listen(channel_id: str, request: Request, db: DBSession = Depends(get_db), axm_client: str | None = None):
     """m3u8XM-compatible playback URL used by M3You: /listen/<uuid>."""
     resolved_channel_id = _resolve_channel_id(channel_id, db)
-    return await streams.proxy_stream(resolved_channel_id, db)
+    return await streams.proxy_stream(resolved_channel_id, request, db, axm_client)
 
 
 def _duration_ms_for_track(track: dict) -> int:

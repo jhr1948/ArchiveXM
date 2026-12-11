@@ -63,6 +63,9 @@ function JukeboxPage() {
   const [trashTracks, setTrashTracks] = useState([])
   const [trashBusy, setTrashBusy] = useState(false)
   const [trashError, setTrashError] = useState('')
+  const [selectedTrashIds, setSelectedTrashIds] = useState(new Set())
+  const [trashProgress, setTrashProgress] = useState('')
+  const [trashNotice, setTrashNotice] = useState('')
   const [selectedPlaylist, setSelectedPlaylist] = useState(null)
   const [showQueue, setShowQueue] = useState(false) // Hidden by default on mobile
   const [showSidebar, setShowSidebar] = useState(false) // Mobile sidebar toggle
@@ -134,12 +137,20 @@ function JukeboxPage() {
     setSelectedTrackIds(new Set())
   }, [activeView, selectedPlaylist?.id])
 
+  const refreshTrashList = async () => {
+    const res = await libraryApi.getTrash()
+    const rows = res.data.tracks || []
+    setTrashTracks(rows)
+    const available = new Set(rows.filter(track => track.audio_available).map(track => track.id))
+    setSelectedTrashIds(prev => new Set([...prev].filter(id => available.has(id))))
+  }
+
   const loadTrash = async () => {
     setTrashBusy(true)
     setTrashError('')
+    setTrashNotice('')
     try {
-      const res = await libraryApi.getTrash()
-      setTrashTracks(res.data.tracks || [])
+      await refreshTrashList()
     } catch (error) {
       setTrashError(error.response?.data?.detail || 'Could not load Recently Deleted')
     } finally {
@@ -147,19 +158,57 @@ function JukeboxPage() {
     }
   }
 
-  const restoreTrashTrack = async (id) => {
+  const toggleTrashTrack = (id) => {
+    setSelectedTrashIds(prev => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const restorableTrash = trashTracks.filter(track => track.audio_available)
+  const allTrashSelected = restorableTrash.length > 0 && restorableTrash.every(track => selectedTrashIds.has(track.id))
+  const toggleAllTrash = () => {
+    setSelectedTrashIds(allTrashSelected ? new Set() : new Set(restorableTrash.map(track => track.id)))
+  }
+
+  const restoreSelectedTrash = async (ids) => {
+    if (trashBusy || !ids.length) return
     setTrashBusy(true)
     setTrashError('')
+    setTrashNotice('')
+    setTrashProgress('Restoring 0 of ' + ids.length + ' songs...')
+    const restoredIds = new Set()
+    const errors = []
+    const skippedPlaylists = new Set()
+    const titles = new Map(trashTracks.map(track => [track.id, track.title || track.filename || track.id]))
     try {
-      const res = await libraryApi.restoreTrashTrack(id)
-      await refreshAfterBulkChange(null)
-      await loadTrash()
-      if (res.data.skipped_playlists?.length) {
-        setTrashError('Song restored. Missing original playlists: ' + res.data.skipped_playlists.join(', '))
+      // Bounded batches keep requests manageable even for hundreds of songs.
+      for (let offset = 0; offset < ids.length; offset += 25) {
+        const batch = ids.slice(offset, offset + 25)
+        const res = await libraryApi.restoreTrashTracks(batch)
+        for (const row of res.data.restored || []) {
+          restoredIds.add(row.id)
+          for (const name of row.skipped_playlists || []) skippedPlaylists.add(name)
+        }
+        for (const row of res.data.failed || []) errors.push((titles.get(row.id) || row.id) + ': ' + row.error)
+        setTrashProgress('Processed ' + Math.min(offset + batch.length, ids.length) + ' of ' + ids.length + ' songs...')
       }
     } catch (error) {
-      setTrashError(error.response?.data?.detail || 'Could not restore song')
+      errors.push('Restore request interrupted: ' + (error.response?.data?.detail || error.message || 'Unknown error') + '. Refresh Recently Deleted before retrying.')
     } finally {
+      setSelectedTrashIds(prev => new Set([...prev].filter(id => !restoredIds.has(id))))
+      try {
+        await refreshTrashList()
+        await refreshAfterBulkChange(null)
+      } catch (error) {
+        errors.push('Could not refresh the library. Refresh the page to see the current state.')
+      }
+      setTrashNotice('Confirmed restored: ' + restoredIds.size + ' of ' + ids.length + ' songs.' +
+        (skippedPlaylists.size ? ' Original playlists no longer available: ' + [...skippedPlaylists].join(', ') + '.' : ''))
+      setTrashError(errors.join('\n'))
+      setTrashProgress('')
       setTrashBusy(false)
     }
   }
@@ -1204,18 +1253,39 @@ This moves the song and its playlist memberships to Recently Deleted, where you 
               <div className="p-4 space-y-3">
                 <h2 className="text-xl font-semibold text-white">Recently Deleted</h2>
                 <p className="text-sm text-gray-400">Restore deleted audio and its original playlist memberships. Songs in this folder do not expire automatically.</p>
-                <button disabled={trashBusy} onClick={loadTrash} className="px-3 py-2 bg-gray-800 rounded text-white text-sm disabled:opacity-50">Refresh</button>
-                {trashError && <p className="text-sm text-red-400">{trashError}</p>}
-                {trashBusy && <p className="text-sm text-gray-400">Working...</p>}
+                <div className="sticky top-0 z-10 flex flex-wrap items-center gap-3 py-2 bg-gray-950">
+                  <label className="flex items-center gap-2 text-sm text-gray-300">
+                    <input type="checkbox" checked={allTrashSelected}
+                      ref={el => { if (el) el.indeterminate = selectedTrashIds.size > 0 && !allTrashSelected }}
+                      onChange={toggleAllTrash} disabled={trashBusy || !restorableTrash.length}
+                      className="w-4 h-4 rounded bg-gray-800 border-gray-600" />
+                    Select all ({restorableTrash.length})
+                  </label>
+                  <span className="text-sm text-gray-400">{selectedTrashIds.size} selected</span>
+                  <button disabled={trashBusy || !selectedTrashIds.size}
+                    onClick={() => restoreSelectedTrash([...selectedTrashIds])}
+                    className="px-3 py-2 bg-sxm-accent rounded text-white text-sm disabled:opacity-50">
+                    Restore Selected ({selectedTrashIds.size})
+                  </button>
+                  <button disabled={trashBusy} onClick={loadTrash} className="px-3 py-2 bg-gray-800 rounded text-white text-sm disabled:opacity-50">Refresh</button>
+                </div>
+                {trashNotice && <p role="status" className="text-sm text-green-400">{trashNotice}</p>}
+                {trashError && <p role="alert" className="text-sm text-red-400 whitespace-pre-wrap">{trashError}</p>}
+                {trashBusy && <p role="status" className="text-sm text-gray-400">{trashProgress || 'Working...'}</p>}
                 {!trashBusy && !trashTracks.length && <p className="text-gray-400">No recently deleted songs.</p>}
                 {trashTracks.map(track => (
                   <div key={track.id} className="flex items-center justify-between gap-3 p-3 rounded bg-gray-900">
-                    <div className="min-w-0">
+                    <input type="checkbox" checked={selectedTrashIds.has(track.id)}
+                      onChange={() => toggleTrashTrack(track.id)} disabled={trashBusy || !track.audio_available}
+                      aria-label={'Select ' + (track.title || track.filename)}
+                      className="w-4 h-4 rounded bg-gray-800 border-gray-600 shrink-0" />
+                    <div className="min-w-0 flex-1">
                       <div className="text-white font-medium break-words">{track.title || track.filename}</div>
                       <div className="text-sm text-gray-400">{track.artist || 'Unknown artist'}</div>
                       <div className="text-xs text-gray-500">{track.deleted_at?.slice(0, 10)} · {(track.playlists || []).join(', ') || 'No playlists'}</div>
                     </div>
-                    <button onClick={() => restoreTrashTrack(track.id)} disabled={trashBusy || !track.audio_available} className="px-3 py-2 bg-primary rounded text-white text-sm disabled:opacity-50">Restore</button>
+                    {!track.audio_available && <span className="text-xs text-yellow-400">Audio missing</span>}
+                    <button onClick={() => restoreSelectedTrash([track.id])} disabled={trashBusy || !track.audio_available} className="px-3 py-2 bg-sxm-accent rounded text-white text-sm disabled:opacity-50">Restore</button>
                   </div>
                 ))}
               </div>

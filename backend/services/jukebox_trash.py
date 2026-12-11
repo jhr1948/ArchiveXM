@@ -179,8 +179,8 @@ def list_trash(root):
     ], key=lambda row: row["deleted_at"], reverse=True)
 
 
-def restore_track(db, root, key):
-    match = next(((f, d) for f, d in entries(root) if d["id"] == key), None)
+def restore_track(db, root, key, *, entry=None):
+    match = entry if entry is not None else next(((f, d) for f, d in entries(root) if d["id"] == key), None)
     if not match:
         raise FileNotFoundError("Trash entry not found")
     folder, data = match
@@ -220,9 +220,12 @@ def restore_track(db, root, key):
             if db.query(PlaylistTrack).filter_by(playlist_id=playlist.id, track_id=track.id).first():
                 continue
             pos = member["position"] if member["position"] is not None else 0
-            db.query(PlaylistTrack).filter(
-                PlaylistTrack.playlist_id == playlist.id, PlaylistTrack.position >= pos
-            ).update({PlaylistTrack.position: PlaylistTrack.position + 1}, synchronize_session=False)
+            # Deletion leaves original positions intact. Fill the gap instead
+            # of shifting surviving songs unless that position is now occupied.
+            if db.query(PlaylistTrack).filter_by(playlist_id=playlist.id, position=pos).first():
+                db.query(PlaylistTrack).filter(
+                    PlaylistTrack.playlist_id == playlist.id, PlaylistTrack.position >= pos
+                ).update({PlaylistTrack.position: PlaylistTrack.position + 1}, synchronize_session=False)
             db.add(PlaylistTrack(playlist_id=playlist.id, track_id=track.id, position=pos))
         recount(db, affected)
         tid = track.id
@@ -239,3 +242,22 @@ def restore_track(db, root, key):
     except OSError as error:
         print(f"Restore cleanup warning for {folder.name}: {error}")
     return {"success": True, "track_id": tid, "skipped_playlists": skipped}
+
+
+def restore_tracks(db, root, keys):
+    """Restore independently; one bad entry must not prevent the others."""
+    available = {data["id"]: (folder, data) for folder, data in entries(root)}
+    restored, failed = [], []
+    for key in dict.fromkeys(keys):
+        entry = available.get(key)
+        if entry is None:
+            failed.append({"id": key, "error": "Trash entry not found"})
+            continue
+        try:
+            result = restore_track(db, root, key, entry=entry)
+            restored.append({"id": key, **result})
+        except Exception as error:
+            db.rollback()
+            print(f"Jukebox bulk restore failed for {key}: {error}")
+            failed.append({"id": key, "error": str(error)[:300]})
+    return {"restored": restored, "failed": failed}

@@ -177,6 +177,7 @@ export const libraryApi = {
 
   getTrash: () => api.get('/api/library/trash'),
   restoreTrashTrack: (trashId) => api.post(`/api/library/trash/${trashId}/restore`),
+  restoreTrashTracks: (trashIds) => api.post('/api/library/trash/bulk-restore', { trash_ids: trashIds }),
   
   // Artists & Albums
   getArtists: () => 

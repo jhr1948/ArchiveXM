@@ -102,6 +102,10 @@ class BulkDeleteTracksRequest(BaseModel):
     confirmation: Optional[str] = None
 
 
+class BulkRestoreTracksRequest(BaseModel):
+    trash_ids: List[str]
+
+
 class BulkRemoveFromPlaylistRequest(BaseModel):
     track_ids: List[int]
 
@@ -2580,6 +2584,13 @@ async def bulk_delete_tracks(
 @router.get("/trash")
 async def list_recently_deleted(db: DBSession = Depends(get_db)):
     return {"tracks": jukebox_trash.list_trash(_download_path(db))}
+
+
+@router.post("/trash/bulk-restore")
+async def bulk_restore_recently_deleted(request: BulkRestoreTracksRequest, db: DBSession = Depends(get_db)):
+    if not request.trash_ids or len(request.trash_ids) > 100:
+        raise HTTPException(status_code=400, detail="Supply between 1 and 100 trash entries per request")
+    return jukebox_trash.restore_tracks(db, _download_path(db), request.trash_ids)
 
 
 @router.post("/trash/{trash_id}/restore")

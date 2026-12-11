@@ -97,7 +97,13 @@ export const downloadsApi = {
     api.get('/api/downloads/history', { params: { limit, offset } }),
   
   getStatus: (downloadId) => 
-    api.get(`/api/downloads/${downloadId}/status`)
+    api.get(`/api/downloads/${downloadId}/status`),
+
+  cancel: (downloadId) =>
+    api.post(`/api/downloads/${downloadId}/cancel`),
+
+  clearHistory: () =>
+    api.post('/api/downloads/clear-history')
 }
 
 // Library API (Jukebox)

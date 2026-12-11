@@ -59,7 +59,10 @@ function JukeboxPage() {
   const [loading, setLoading] = useState(true)
   const [scanning, setScanning] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [activeView, setActiveView] = useState('tracks') // tracks, playlist
+  const [activeView, setActiveView] = useState('tracks') // tracks, playlist, trash
+  const [trashTracks, setTrashTracks] = useState([])
+  const [trashBusy, setTrashBusy] = useState(false)
+  const [trashError, setTrashError] = useState('')
   const [selectedPlaylist, setSelectedPlaylist] = useState(null)
   const [showQueue, setShowQueue] = useState(false) // Hidden by default on mobile
   const [showSidebar, setShowSidebar] = useState(false) // Mobile sidebar toggle
@@ -130,6 +133,36 @@ function JukeboxPage() {
   useEffect(() => {
     setSelectedTrackIds(new Set())
   }, [activeView, selectedPlaylist?.id])
+
+  const loadTrash = async () => {
+    setTrashBusy(true)
+    setTrashError('')
+    try {
+      const res = await libraryApi.getTrash()
+      setTrashTracks(res.data.tracks || [])
+    } catch (error) {
+      setTrashError(error.response?.data?.detail || 'Could not load Recently Deleted')
+    } finally {
+      setTrashBusy(false)
+    }
+  }
+
+  const restoreTrashTrack = async (id) => {
+    setTrashBusy(true)
+    setTrashError('')
+    try {
+      const res = await libraryApi.restoreTrashTrack(id)
+      await refreshAfterBulkChange(null)
+      await loadTrash()
+      if (res.data.skipped_playlists?.length) {
+        setTrashError('Song restored. Missing original playlists: ' + res.data.skipped_playlists.join(', '))
+      }
+    } catch (error) {
+      setTrashError(error.response?.data?.detail || 'Could not restore song')
+    } finally {
+      setTrashBusy(false)
+    }
+  }
 
   const loadLibrary = async () => {
     setLoading(true)
@@ -319,6 +352,7 @@ function JukeboxPage() {
       setPlaylists(res.data || [])
     } catch (error) {
       console.error('Error creating playlist:', error)
+      window.alert(error.response?.data?.detail || 'Could not create playlist or add the selected song.')
     }
   }
 
@@ -328,6 +362,10 @@ function JukeboxPage() {
     try {
       const addRes = await libraryApi.addToPlaylist(playlistId, [trackToAdd.id])
       const addData = addRes?.data || {}
+      if (addData.added === 0) {
+        window.alert(addData.message || 'No song was added. It may already be in the playlist or no longer exist in the library.')
+        return
+      }
       setTrackToAdd(null)
       setNewPlaylistName('')
       // Refresh playlists
@@ -342,6 +380,7 @@ function JukeboxPage() {
       }
     } catch (error) {
       console.error('Error adding to playlist:', error)
+      window.alert(error.response?.data?.detail || 'Could not add song to playlist. Check the backend logs.')
     }
   }
 
@@ -428,7 +467,7 @@ function JukeboxPage() {
     const confirmed = window.confirm(
       `Delete "${trackName}" from the Jukebox?
 
-This removes it from all playlists and deletes the local audio file.`
+This moves the song and its playlist memberships to Recently Deleted, where you can restore it.`
     )
 
     if (!confirmed) return
@@ -469,7 +508,7 @@ This removes it from all playlists and deletes the local audio file.`
       }
     } catch (error) {
       console.error('Error deleting track:', error)
-      window.alert('Failed to delete the song. Check the backend logs for details.')
+      window.alert(error.response?.data?.detail || 'Could not safely move the song to Recently Deleted.')
     }
   }
 
@@ -781,13 +820,12 @@ This removes it from all playlists and deletes the local audio file.`
     const ids = Array.from(selectedTrackIds)
     if (ids.length === 0) return
 
-    const confirmed = window.confirm(
-      `Delete ${ids.length} selected song${ids.length === 1 ? '' : 's'} from the Jukebox?\n\nThis removes them from all playlists and deletes the local audio files.`
-    )
-    if (!confirmed) return
+    const message = `Move ${ids.length} selected song${ids.length === 1 ? '' : 's'} to Recently Deleted?\n\nYou can restore their audio and playlist memberships.`
+    const confirmation = ids.length > 1 ? window.prompt(message + '\n\nType DELETE to continue.') : null
+    if (ids.length > 1 ? confirmation !== 'DELETE' : !window.confirm(message)) return
 
     try {
-      await libraryApi.bulkDeleteTracks(ids, true)
+      await libraryApi.bulkDeleteTracks(ids, true, confirmation)
       ids.forEach(id => {
         if (removeTrackFromPlayback) {
           removeTrackFromPlayback(id)
@@ -800,7 +838,7 @@ This removes it from all playlists and deletes the local audio file.`
       await refreshAfterBulkChange()
     } catch (error) {
       console.error('Error bulk deleting tracks:', error)
-      window.alert('Failed to delete selected songs. Check the backend logs for details.')
+      window.alert(error.response?.data?.detail || 'Could not safely move selected songs to Recently Deleted.')
     }
   }
 
@@ -983,6 +1021,11 @@ This removes it from all playlists and deletes the local audio file.`
               <Music className="w-5 h-5" />
               <span>All Tracks</span>
             </button>
+            <button onClick={() => { setActiveView('trash'); setSelectedPlaylist(null); setShowSidebar(false); loadTrash() }}
+              className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg transition-colors ${activeView === 'trash' ? 'bg-primary text-white' : 'text-gray-400 hover:bg-gray-800 hover:text-white'}`}>
+              <Trash2 className="w-5 h-5" />
+              <span>Recently Deleted</span>
+            </button>
           </nav>
           
           {/* Now Playing Mini */}
@@ -1157,6 +1200,26 @@ This removes it from all playlists and deletes the local audio file.`
 
           {/* Track List */}
           <div className="flex-1 overflow-y-auto">
+            {activeView === 'trash' && (
+              <div className="p-4 space-y-3">
+                <h2 className="text-xl font-semibold text-white">Recently Deleted</h2>
+                <p className="text-sm text-gray-400">Restore deleted audio and its original playlist memberships. Songs in this folder do not expire automatically.</p>
+                <button disabled={trashBusy} onClick={loadTrash} className="px-3 py-2 bg-gray-800 rounded text-white text-sm disabled:opacity-50">Refresh</button>
+                {trashError && <p className="text-sm text-red-400">{trashError}</p>}
+                {trashBusy && <p className="text-sm text-gray-400">Working...</p>}
+                {!trashBusy && !trashTracks.length && <p className="text-gray-400">No recently deleted songs.</p>}
+                {trashTracks.map(track => (
+                  <div key={track.id} className="flex items-center justify-between gap-3 p-3 rounded bg-gray-900">
+                    <div className="min-w-0">
+                      <div className="text-white font-medium break-words">{track.title || track.filename}</div>
+                      <div className="text-sm text-gray-400">{track.artist || 'Unknown artist'}</div>
+                      <div className="text-xs text-gray-500">{track.deleted_at?.slice(0, 10)} · {(track.playlists || []).join(', ') || 'No playlists'}</div>
+                    </div>
+                    <button onClick={() => restoreTrashTrack(track.id)} disabled={trashBusy || !track.audio_available} className="px-3 py-2 bg-primary rounded text-white text-sm disabled:opacity-50">Restore</button>
+                  </div>
+                ))}
+              </div>
+            )}
             {activeView === 'tracks' && (
               <table className="w-full">
                 <thead className="sticky top-0 bg-gray-900 text-left text-sm text-gray-400 border-b border-gray-800">

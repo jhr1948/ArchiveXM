@@ -172,8 +172,11 @@ export const libraryApi = {
   deleteTrack: (trackId, deleteFile = false) => 
     api.delete(`/api/library/tracks/${trackId}`, { params: { delete_file: deleteFile } }),
 
-  bulkDeleteTracks: (trackIds, deleteFiles = true) =>
-    api.post('/api/library/tracks/bulk-delete', { track_ids: trackIds, delete_files: deleteFiles }),
+  bulkDeleteTracks: (trackIds, deleteFiles = true, confirmation = null) =>
+    api.post('/api/library/tracks/bulk-delete', { track_ids: trackIds, delete_files: deleteFiles, confirmation }),
+
+  getTrash: () => api.get('/api/library/trash'),
+  restoreTrashTrack: (trashId) => api.post(`/api/library/trash/${trashId}/restore`),
   
   // Artists & Albums
   getArtists: () => 

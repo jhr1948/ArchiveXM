@@ -54,6 +54,7 @@ class LibraryService:
         found_paths = set()
         
         for root, dirs, files in os.walk(download_path):
+            dirs[:] = [name for name in dirs if name != '.archivexm']
             for filename in files:
                 file_path = Path(root) / filename
                 

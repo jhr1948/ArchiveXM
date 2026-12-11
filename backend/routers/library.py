@@ -19,6 +19,7 @@ import difflib
 
 from database import get_db, LocalTrack, Playlist, PlaylistTrack, Config, Channel, Download, Session as AuthSession
 from services.library_service import LibraryService
+from services import jukebox_trash
 
 router = APIRouter()
 
@@ -98,6 +99,7 @@ class AddToPlaylistRequest(BaseModel):
 class BulkDeleteTracksRequest(BaseModel):
     track_ids: List[int]
     delete_files: bool = True
+    confirmation: Optional[str] = None
 
 
 class BulkRemoveFromPlaylistRequest(BaseModel):
@@ -2530,52 +2532,28 @@ async def bulk_delete_tracks(
     if not track_ids:
         raise HTTPException(status_code=400, detail="No valid track IDs supplied")
 
+    if len(track_ids) > 1 and request.confirmation != "DELETE":
+        raise HTTPException(status_code=400, detail="Type DELETE to move multiple songs to Recently Deleted")
     tracks = db.query(LocalTrack).filter(LocalTrack.id.in_(track_ids)).all()
-    found_ids = {track.id for track in tracks}
-    missing_ids = [track_id for track_id in track_ids if track_id not in found_ids]
+    if {track.id for track in tracks} != set(track_ids):
+        raise HTTPException(status_code=409, detail="Selection changed; refresh and try again")
+    try:
+        return jukebox_trash.move_tracks(db, tracks, _download_path(db), request.delete_files)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=f"Could not safely move songs to trash: {error}")
 
-    affected_playlist_ids = [
-        row[0] for row in db.query(PlaylistTrack.playlist_id)
-        .filter(PlaylistTrack.track_id.in_(track_ids))
-        .distinct()
-        .all()
-    ]
 
-    db.query(PlaylistTrack).filter(PlaylistTrack.track_id.in_(track_ids)).delete(synchronize_session=False)
+@router.get("/trash")
+async def list_recently_deleted(db: DBSession = Depends(get_db)):
+    return {"tracks": jukebox_trash.list_trash(_download_path(db))}
 
-    deleted_files = []
-    file_errors = []
-    if request.delete_files:
-        for track in tracks:
-            try:
-                file_path = Path(track.file_path)
-                if file_path.exists():
-                    file_path.unlink()
-                    deleted_files.append(str(file_path))
-            except Exception as e:
-                file_errors.append({"track_id": track.id, "error": str(e)})
 
-    for track in tracks:
-        db.delete(track)
-
-    for playlist_id in affected_playlist_ids:
-        playlist = db.query(Playlist).filter(Playlist.id == playlist_id).first()
-        if playlist:
-            playlist.track_count = db.query(PlaylistTrack).filter(
-                PlaylistTrack.playlist_id == playlist_id
-            ).count()
-
-    db.commit()
-
-    return {
-        "success": True,
-        "deleted": len(tracks),
-        "deleted_ids": sorted(found_ids),
-        "missing_ids": missing_ids,
-        "affected_playlists": affected_playlist_ids,
-        "deleted_files": deleted_files,
-        "file_errors": file_errors,
-    }
+@router.post("/trash/{trash_id}/restore")
+async def restore_recently_deleted(trash_id: str, db: DBSession = Depends(get_db)):
+    try:
+        return jukebox_trash.restore_track(db, _download_path(db), trash_id)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=str(error))
 
 
 @router.get("/metadata/search")
@@ -2877,38 +2855,10 @@ async def delete_track(
     if not track:
         raise HTTPException(status_code=404, detail="Track not found")
     
-    # Remove from playlists and remember affected playlists so counts stay correct
-    affected_playlist_ids = [
-        row[0] for row in db.query(PlaylistTrack.playlist_id)
-        .filter(PlaylistTrack.track_id == track_id)
-        .distinct()
-        .all()
-    ]
-    db.query(PlaylistTrack).filter(PlaylistTrack.track_id == track_id).delete(synchronize_session=False)
-    
-    # Delete file if requested
-    if delete_file:
-        try:
-            file_path = Path(track.file_path)
-            if file_path.exists():
-                file_path.unlink()
-        except Exception as e:
-            print(f"Error deleting file: {e}")
-    
-    # Remove from database
-    db.delete(track)
-
-    # Update cached playlist counts for any playlist that contained this track
-    for playlist_id in affected_playlist_ids:
-        playlist = db.query(Playlist).filter(Playlist.id == playlist_id).first()
-        if playlist:
-            playlist.track_count = db.query(PlaylistTrack).filter(
-                PlaylistTrack.playlist_id == playlist_id
-            ).count()
-
-    db.commit()
-    
-    return {"success": True, "message": "Track removed", "affected_playlists": affected_playlist_ids}
+    try:
+        return jukebox_trash.move_tracks(db, [track], _download_path(db), delete_file)
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=f"Could not safely move song to trash: {error}")
 
 
 # ============ Artists & Albums ============

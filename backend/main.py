@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 import os
 import asyncio
 
-from database import create_tables
+from database import create_tables, SessionLocal, Download
 from routers import auth, channels, streams, downloads, config, recording, library, settings, playlist, xtra
 
 # Background task reference
@@ -22,6 +22,16 @@ async def lifespan(app: FastAPI):
     
     # Startup
     create_tables()
+
+    # Background tasks are in-process and cannot survive a backend restart.
+    # Keep history and audio files; only correct orphaned job statuses.
+    with SessionLocal() as db:
+        interrupted = db.query(Download).filter(
+            Download.status.in_(["pending", "waiting", "downloading"])
+        ).update({"status": "failed: interrupted by backend restart"}, synchronize_session=False)
+        db.commit()
+        if interrupted:
+            print(f"Marked {interrupted} interrupted download job(s) as failed")
     
     # Start background token refresh task
     from services.token_manager import get_token_manager, start_background_refresh

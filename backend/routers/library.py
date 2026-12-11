@@ -486,7 +486,7 @@ async def _resolve_capture_track(session_token: str, request: CaptureCurrentRequ
     return requested
 
 
-async def _wait_until_capture_track_complete(track_payload: Dict[str, Any], max_wait_seconds: int = 900):
+async def _wait_until_capture_track_complete(track_payload: Dict[str, Any], max_wait_seconds: int = 900, download_id: Optional[int] = None):
     """For current live captures, wait until the full song window exists.
 
     When a user clicks + during a live song, the station-history boundary gives
@@ -504,14 +504,14 @@ async def _wait_until_capture_track_complete(track_payload: Dict[str, Any], max_
         duration_ms = 0
 
     if not ts or duration_ms <= 0:
-        return
+        return True
 
     try:
         start = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
         if start.tzinfo is None:
             start = start.replace(tzinfo=timezone.utc)
     except Exception:
-        return
+        return True
 
     # Use a generous publish-delay pad after the expected song end. The SiriusXM
     # replay/HLS playlist can lag the metadata boundary by more than one segment,
@@ -541,7 +541,32 @@ async def _wait_until_capture_track_complete(track_payload: Dict[str, Any], max_
         artist = track_payload.get("artist") or "Unknown"
         title = track_payload.get("title") or "Unknown"
         print(f"Capture current: waiting {capped:.1f}s for full live track window {artist} - {title}")
-        await asyncio.sleep(capped)
+        if download_id is None:
+            await asyncio.sleep(capped)
+            return True
+
+        from database import SessionLocal
+        with SessionLocal() as status_db:
+            changed = status_db.query(Download).filter(
+                Download.id == download_id, Download.status.in_(["pending", "waiting"])
+            ).update({"status": "waiting"}, synchronize_session=False)
+            status_db.commit()
+        if not changed:
+            return False
+
+        # Check cancellation periodically without holding a DB connection
+        # while waiting for the live replay window to become available.
+        deadline = asyncio.get_running_loop().time() + capped
+        while True:
+            with SessionLocal() as status_db:
+                row = status_db.query(Download).filter_by(id=download_id).first()
+                if not row or row.status != "waiting":
+                    return False
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                break
+            await asyncio.sleep(min(2.0, remaining))
+    return True
 
 async def _download_capture_and_add_to_playlist(
     download_id: int,
@@ -561,7 +586,13 @@ async def _download_capture_and_add_to_playlist(
         # until the full start-to-end replay window exists. Otherwise the file
         # imports as a clipped beginning that ends at the click time.
         if track_payload.get("require_full_window"):
-            await _wait_until_capture_track_complete(track_payload)
+            if not await _wait_until_capture_track_complete(track_payload, download_id=download_id):
+                return
+
+        with SessionLocal() as status_db:
+            row = status_db.query(Download).filter_by(id=download_id).first()
+            if not row or row.status not in ("pending", "waiting"):
+                return
 
         service = DownloadService(bearer_token)
         if track_payload.get("is_xtra_capture"):
@@ -575,6 +606,9 @@ async def _download_capture_and_add_to_playlist(
     try:
         download = db.query(Download).filter(Download.id == download_id).first()
         if not ok or not download or not download.file_path:
+            if download and download.status in ("pending", "waiting", "downloading"):
+                download.status = "failed: capture did not complete"
+                db.commit()
             return
 
         file_path = str(download.file_path)

@@ -322,7 +322,7 @@ async def clear_download_history(db: DBSession = Depends(get_db)):
     Clear completed/failed/cancelled download history records. Does not delete audio files.
     Active pending/downloading jobs are kept.
     """
-    rows = db.query(Download).filter(~Download.status.in_(["pending", "downloading"])).all()
+    rows = db.query(Download).filter(~Download.status.in_(["pending", "waiting", "downloading"])).all()
     cleared = len(rows)
     for row in rows:
         db.delete(row)

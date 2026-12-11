@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { Download, CheckCircle, XCircle, Loader2, X, Music, Trash2 } from 'lucide-react'
+import { Download, CheckCircle, XCircle, Loader2, X, Music, Trash2, Clock } from 'lucide-react'
 import { downloadsApi } from '../services/api'
 
 function DownloadStatus() {
@@ -46,8 +46,12 @@ function DownloadStatus() {
   }
 
   const activeDownloads = downloads.filter(d => 
-    d.status === 'pending' || d.status === 'downloading'
+    ['pending', 'waiting', 'downloading'].includes(d.status)
   )
+  const waitingCount = activeDownloads.filter(d => d.status === 'waiting').length
+  const downloadingCount = activeDownloads.filter(d => d.status === 'downloading').length
+  const queuedCount = activeDownloads.filter(d => d.status === 'pending').length
+  const activeLabel = [downloadingCount && `${downloadingCount} downloading`, waitingCount && `${waitingCount} waiting`, queuedCount && `${queuedCount} queued`].filter(Boolean).join(' · ')
   const recentDownloads = downloads.filter(d => 
     d.status === 'completed' || d.status?.startsWith('failed') || d.status?.startsWith('cancelled')
   ).slice(0, 5)
@@ -55,6 +59,7 @@ function DownloadStatus() {
   const getStatusIcon = (status) => {
     if (status === 'completed') return <CheckCircle className="w-4 h-4 text-sxm-success" />
     if (status === 'downloading') return <Loader2 className="w-4 h-4 text-sxm-accent animate-spin" />
+    if (status === 'waiting') return <Clock className="w-4 h-4 text-yellow-400" />
     if (status === 'pending') return <Loader2 className="w-4 h-4 text-gray-400 animate-spin" />
     if (status?.startsWith('failed')) return <XCircle className="w-4 h-4 text-sxm-error" />
     if (status?.startsWith('cancelled')) return <XCircle className="w-4 h-4 text-gray-500" />
@@ -64,6 +69,7 @@ function DownloadStatus() {
   const getStatusText = (status) => {
     if (status === 'completed') return 'Downloaded'
     if (status === 'downloading') return 'Downloading...'
+    if (status === 'waiting') return 'Waiting for song to finish...'
     if (status === 'pending') return 'Queued'
     if (status?.startsWith('failed')) return 'Failed'
     if (status?.startsWith('cancelled')) return 'Cancelled'
@@ -96,8 +102,8 @@ function DownloadStatus() {
       >
         {activeDownloads.length > 0 ? (
           <>
-            <Loader2 className="w-5 h-5 animate-spin" />
-            <span className="font-medium">{activeDownloads.length} downloading</span>
+            {downloadingCount > 0 ? <Loader2 className="w-5 h-5 animate-spin" /> : <Clock className="w-5 h-5" />}
+            <span className="font-medium">{activeLabel}</span>
           </>
         ) : (
           <>
@@ -148,15 +154,16 @@ function DownloadStatus() {
                     <div className="flex-1 min-w-0">
                       <p className="text-sm text-white truncate">{download.title}</p>
                       <p className="text-xs text-gray-400 truncate">{download.artist}</p>
+                      <p className={download.status === 'waiting' ? 'text-xs text-yellow-400 mt-1' : 'text-xs text-gray-400 mt-1'}>{getStatusText(download.status)}</p>
                     </div>
                     <button
                       onClick={() => cancelDownload(download.id)}
-                      className="hidden group-hover:flex w-6 h-6 items-center justify-center rounded-full text-gray-400 hover:text-red-400 hover:bg-red-500/10"
+                      className="flex shrink-0 w-6 h-6 items-center justify-center rounded-full text-gray-400 hover:text-red-400 hover:bg-red-500/10"
                       title="Cancel download"
                     >
                       <X size={15} />
                     </button>
-                    <div className="group-hover:hidden">
+                    <div className="shrink-0">
                       {getStatusIcon(download.status)}
                     </div>
                   </div>
